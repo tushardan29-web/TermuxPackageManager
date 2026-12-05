@@ -8,10 +8,14 @@ arrays (never shell strings).
 
 ## Safety Guarantees
 
-### 1. No direct file deletion
+### 1. No direct package-file deletion
 
 Package files are only removed by `apt remove` or `pacman -R`. tpm
 never runs `rm` on package-owned files.
+
+Storage cleanup is separate and restricted: scans are read-only, only
+`safe`/`rebuildable` items may be permanently deleted, and every other
+item is moved to quarantine with a manifest and audit entry.
 
 ### 2. Simulation before action
 
@@ -57,7 +61,21 @@ simulation shows them as removable.
 `warn_if_root()` alerts when running as root. tpm is designed for
 normal user contexts.
 
-### 9. Database is not authoritative
+### 9. Storage containment
+
+- Default roots are `$HOME` (and `$PREFIX` on Termux); Android shared
+  storage and other apps are never entered
+- Symlinks are not followed and protected/config/credential paths are
+  excluded
+- User content (`Downloads`, `Documents`, media, etc.) is `keep` and
+  excluded from safe cleanup and select-all
+- Plans are rechecked (path, size, mtime, root containment) immediately
+  before acting
+- Cross-filesystem quarantine uses verified copy then remove
+- Restore refuses existing targets and paths outside the recorded root
+- Every action is appended to `$XDG_DATA_HOME/tpm/audit.jsonl`
+
+### 10. Database is not authoritative
 
 The SQLite database is a cache. Deleting it is always safe --
 `tpm rescan` rebuilds it from the real system. tpm never trusts stale
@@ -66,7 +84,9 @@ dependency information for destructive operations.
 ## What tpm does NOT do
 
 - Does not modify the dpkg/pacman database directly
-- Does not run `rm -rf` on any directory
+- Does not follow symlinks or scan Android shared storage
+- Does not delete user content, backups, old versions, or duplicates;
+  these are quarantined
 - Does not assume a package is orphaned without checking reverse dependencies
 - Does not remove shared dependencies merely because one dependent is removed
 - Does not automatically remove packages without confirmation
@@ -90,5 +110,7 @@ All subprocess calls in the codebase:
 | cleanup.clean_pacman_cache | `pacman -Sc --noconfirm` | Clean pacman cache |
 | cleanup.clean_orphans | `apt autoremove -y` | Remove orphan packages |
 | cleanup.clean_orphans | `pacman -Rns --noconfirm <pkg>` | Remove orphan packages |
+| Orphans (TUI) | `apt remove -y <pkg>` / `pacman -R --noconfirm <pkg>` | Remove selected orphans |
 
-All commands use argument arrays, never shell strings.
+All commands use argument arrays, never shell strings. Storage cleanup
+does not invoke package-manager commands.

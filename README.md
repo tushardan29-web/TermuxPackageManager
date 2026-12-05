@@ -19,7 +19,7 @@ cd tpm && bash install.sh
 pip install .
 
 # Or from .deb (Termux)
-dpkg -i dist/tpm_0.2.0_aarch64.deb
+dpkg -i dist/tpm_0.2.0_*.deb
 ```
 
 ```sh
