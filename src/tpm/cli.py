@@ -12,6 +12,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 from . import __version__
 from .database import Database
@@ -20,7 +22,11 @@ from .formatter import format_size
 from .package.backend import detect_backend
 from .removal.simulator import simulate_removal
 from .scanner import ensure_fresh, is_stale, run_scan
+from .storage.analyzer import analyze as analyze_items
+from .storage.analyzer import enrich, summarize
 from .storage.scanner import classify_path, detect_caches, largest_dirs, scan_dir_size
+from .storage.service import build_snapshot, default_roots
+from .storage.walker import ScanProgress
 from .validation import validate_package_name
 
 # ---------------------------------------------------------------- colors
@@ -364,40 +370,254 @@ def cmd_files(args, ui, db):
     return 0
 
 
+def parse_size(text, default=0):
+    """Parse '10M', '1.5G', '500K', or a plain byte count."""
+    if text is None:
+        return default
+    if isinstance(text, (int, float)):
+        return int(text)
+    raw = str(text).strip().lower().replace(" ", "")
+    if not raw:
+        return default
+    mult = 1
+    suffixes = (("t", 1024 ** 4), ("g", 1024 ** 3), ("m", 1024 ** 2),
+                ("k", 1024), ("b", 1))
+    for suffix, factor in suffixes:
+        if raw.endswith(suffix):
+            raw = raw[:-len(suffix)]
+            mult = factor
+            break
+    try:
+        return int(float(raw) * mult)
+    except ValueError:
+        return default
+
+
+def parse_days(text, default=None):
+    """Parse '30', '30d', '2w', '1y' into days."""
+    if text is None:
+        return default
+    raw = str(text).strip().lower()
+    if not raw:
+        return default
+    mult = 1
+    if raw.endswith("d"):
+        raw = raw[:-1]
+    elif raw.endswith("w"):
+        raw, mult = raw[:-1], 7
+    elif raw.endswith("m"):
+        raw, mult = raw[:-1], 30
+    elif raw.endswith("y"):
+        raw, mult = raw[:-1], 365
+    try:
+        return float(raw) * mult
+    except ValueError:
+        return default
+
+
+def _progress_stop(progress, enabled):
+    if not enabled:
+        return lambda: None
+    stop = threading.Event()
+
+    def report():
+        while not stop.wait(0.25):
+            s = progress.snapshot()
+            msg = (f"\rscanning: {s['dirs']} dirs, {s['files']} files, "
+                   f"{format_size(s['bytes'])}   ")
+            sys.stderr.write(msg)
+            sys.stderr.flush()
+
+    thread = threading.Thread(target=report, daemon=True)
+    thread.start()
+
+    def finish():
+        stop.set()
+        thread.join(timeout=1)
+        if sys.stderr.isatty():
+            sys.stderr.write("\r" + " " * 70 + "\r")
+            sys.stderr.flush()
+
+    return finish
+
+
+def _snapshot(args, ui, db):
+    roots = [os.path.abspath(os.path.expanduser(args.root))] \
+        if getattr(args, "root", None) else default_roots()
+    options = {"depth": getattr(args, "depth", 2)}
+    progress = ScanProgress()
+    enabled = sys.stderr.isatty() and not getattr(args, "json", False)
+    finish = _progress_stop(progress, enabled)
+    try:
+        return build_snapshot(
+            db, roots=roots, options=options,
+            refresh=getattr(args, "refresh", False), progress=progress)
+    finally:
+        finish()
+
+
 def cmd_storage(args, ui, db):
-    path = os.path.abspath(os.path.expanduser(args.path or "~"))
-    depth = args.depth
-    if args.json:
+    # Legacy path mode: keep the existing breakdown/JSON shape.
+    if args.path:
+        path = os.path.abspath(os.path.expanduser(args.path))
+        depth = args.depth
+        if args.json:
+            sizes = scan_dir_size(path, max_depth=depth)
+            total = sum(v for k, v in sizes.items() if k != path)
+            caches = detect_caches()
+            ui.emit_json({
+                "path": path,
+                "depth": depth,
+                "total_bytes": total,
+                "breakdown": [{"path": p, "bytes": s}
+                              for p, s in sorted(sizes.items(),
+                                                 key=lambda kv: -kv[1])][:50],
+                "caches": [{"path": c["path"], "label": c["label"],
+                            "bytes": c["size"]} for c in caches],
+            })
+            return 0
+        ui.heading("TERMUX STORAGE")
         sizes = scan_dir_size(path, max_depth=depth)
-        total = sum(v for k, v in sizes.items() if k != path)
-        caches = detect_caches()
+        top = [(p, s) for p, s in sizes.items() if p != path]
+        top.sort(key=lambda x: -x[1])
+        total = sum(s for _, s in top)
+        ui.line(f"\n{format_size(total, 2)} under {path} (depth {depth})\n")
+        for p, s in top[:20]:
+            cat = classify_path(p)
+            short = p.replace(os.path.expanduser("~"), "~")
+            ui.line(f"{format_size(s, 1):>10}   {short}  [{cat}]")
+        ui.line("\nCache categories:")
+        for c in detect_caches():
+            ui.line(f"{format_size(c['size'], 1):>10}   {c['label']}  "
+                    f"({c['path'].replace(os.path.expanduser('~'), '~')})")
+        return 0
+
+    scan_id, items, scanned = _snapshot(args, ui, db)
+    now = int(time.time())
+    summary = summarize(items, now=now)
+    user = summary["user_files"]
+    largest = [i for i in items if i.kind == "file"]
+    largest.sort(key=lambda i: -int(i.bytes or 0))
+
+    if args.json:
         ui.emit_json({
-            "path": path,
-            "depth": depth,
-            "total_bytes": total,
-            "breakdown": [{"path": p, "bytes": s}
-                          for p, s in sorted(sizes.items(),
-                                             key=lambda kv: -kv[1])][:50],
-            "caches": [{"path": c["path"], "label": c["label"],
-                        "bytes": c["size"]} for c in caches],
+            "roots": default_roots() if not getattr(args, "root", None)
+            else [os.path.abspath(os.path.expanduser(args.root))],
+            "total_bytes": summary["total_bytes"],
+            "reclaimable_bytes": summary["reclaimable_bytes"],
+            "categories": [
+                {"category": c, "bytes": v["bytes"], "count": v["count"]}
+                for c, v in sorted(summary["categories"].items(),
+                                   key=lambda kv: -kv[1]["bytes"])],
+            "tiers": [
+                {"tier": t, "bytes": v["bytes"], "count": v["count"]}
+                for t, v in sorted(summary["tiers"].items(),
+                                   key=lambda kv: -kv[1]["bytes"])],
+            "user_files": {
+                "bytes": user["bytes"], "count": user["count"],
+                "areas": [{"area": a, "bytes": v["bytes"],
+                           "count": v["count"]}
+                          for a, v in sorted(user["areas"].items(),
+                                             key=lambda kv: -kv[1]["bytes"])],
+            },
+            "largest": [enrich(i, now=now) for i in largest[:20]],
+            "scan": {"scan_id": scan_id, "scanned": scanned,
+                     "cached": not scanned},
         })
         return 0
+
     ui.heading("TERMUX STORAGE")
-    with_progress = sys.stdout.isatty()
-    progress = None
-    sizes = scan_dir_size(path, max_depth=depth)
-    top = [(p, s) for p, s in sizes.items() if p != path]
-    top.sort(key=lambda x: -x[1])
-    total = sum(s for _, s in top)
-    ui.line(f"\n{format_size(total, 2)} under {path} (depth {depth})\n")
-    for p, s in top[:20]:
-        cat = classify_path(p)
-        short = p.replace(os.path.expanduser("~"), "~")
-        ui.line(f"{format_size(s, 1):>10}   {short}  [{cat}]")
-    ui.line("\nCache categories:")
-    for c in detect_caches():
-        ui.line(f"{format_size(c['size'], 1):>10}   {c['label']}  "
-                f"({c['path'].replace(os.path.expanduser('~'), '~')})")
+    ui.line(f"\nTotal: {format_size(summary['total_bytes'], 2)} "
+            f"across {len(default_roots())} root(s)")
+    ui.line(f"Safe/rebuildable recovery: "
+            f"{format_size(summary['reclaimable_bytes'], 2)}")
+    ui.line("")
+    ui.table(["CATEGORY", "SIZE", "FILES"],
+             [(c, format_size(v["bytes"], 1), v["count"])
+              for c, v in sorted(summary["categories"].items(),
+                                 key=lambda kv: -kv[1]["bytes"])])
+    ui.line("")
+    ui.line(f"User files (kept, never auto-deleted): "
+            f"{format_size(user['bytes'], 2)} in {user['count']} files")
+    for a, v in sorted(user["areas"].items(), key=lambda kv: -kv[1]["bytes"]):
+        ui.line(f"  {format_size(v['bytes'], 1):>10}  {a}")
+    ui.line("\nLargest files:")
+    for i in largest[:10]:
+        eff = enrich(i, now=now)["tier"]
+        ui.line(f"{format_size(i.bytes, 1):>10}  [{i.category}/{eff}]  "
+                f"{i.path.replace(os.path.expanduser('~'), '~')}")
+    if not scanned:
+        ui.line("\n(cached snapshot; use --refresh to rescan)")
+    return 0
+
+
+def cmd_analyze(args, ui, db):
+    scan_id, items, scanned = _snapshot(args, ui, db)
+    now = int(time.time())
+    min_size = parse_size(args.min_size, 0)
+    older = parse_days(args.older_than, None)
+
+    if args.user_files:
+        selected = analyze_items(
+            items, category="user-file", search=args.search,
+            min_size=min_size, older_than_days=older, sort=args.sort,
+            limit=args.limit, now=now)
+        user_items = selected
+        suggestions = []
+    elif args.suggestions:
+        selected = analyze_items(
+            items, category="user-file", search=args.search,
+            min_size=min_size, older_than_days=older, sort=args.sort,
+            limit=args.limit, now=now)
+        user_items = selected
+        suggestions = selected
+    else:
+        selected = analyze_items(
+            items, category=args.category, tier=args.tier,
+            search=args.search, min_size=min_size,
+            older_than_days=older, sort=args.sort, limit=args.limit,
+            user_files=False, now=now)
+        user_items = []
+        suggestions = []
+
+    payload = [enrich(i, now=now) for i in selected]
+    if args.json:
+        ui.emit_json({
+            "roots": default_roots() if not getattr(args, "root", None)
+            else [os.path.abspath(os.path.expanduser(args.root))],
+            "filters": {
+                "category": args.category, "tier": args.tier,
+                "search": args.search, "min_size": min_size,
+                "older_than_days": older, "sort": args.sort,
+                "limit": args.limit, "user_files": args.user_files,
+                "suggestions": args.suggestions,
+            },
+            "items": payload,
+            "user_files": [enrich(i, now=now) for i in user_items],
+            "suggestions": [enrich(i, now=now) for i in suggestions],
+            "total_bytes": sum(int(i.bytes or 0) for i in selected
+                               if i.kind == "file"),
+            "scan": {"scan_id": scan_id, "scanned": scanned,
+                     "cached": not scanned},
+        })
+        return 0
+
+    title = "USER FILES (kept)" if args.user_files else \
+        ("ADDITIONAL SUGGESTIONS (nothing selected)" if args.suggestions
+         else "STORAGE ANALYSIS")
+    ui.heading(title)
+    if not selected:
+        ui.line("No matching items.")
+        return 0
+    for data in payload:
+        short = data["path"].replace(os.path.expanduser("~"), "~")
+        ui.line(f"{format_size(data['bytes'], 1):>10}  "
+                f"[{data['category']}/{data['tier']}]  {data['age_days']:>6}d  "
+                f"{short}")
+    total = sum(int(i.bytes or 0) for i in selected if i.kind == "file")
+    ui.line(f"\n{len(selected)} items, {format_size(total, 2)}")
+    if args.suggestions:
+        ui.line("Nothing is selected. Remove individual items with confirmation.")
     return 0
 
 
@@ -761,10 +981,30 @@ def build_parser():
     fp.add_argument("--largest", action="store_true")
     fp.set_defaults(func=cmd_files)
 
-    st = sub.add_parser("storage", parents=[common], help="storage breakdown")
+    st = sub.add_parser("storage", parents=[common], help="storage overview")
     st.add_argument("path", nargs="?", default=None)
     st.add_argument("--depth", type=int, default=2)
+    st.add_argument("--root", default=None,
+                    help="scan an explicit root instead of the defaults")
+    st.add_argument("--refresh", action="store_true")
     st.set_defaults(func=cmd_storage)
+
+    an = sub.add_parser("analyze", parents=[common],
+                        help="filterable storage analysis")
+    an.add_argument("root", nargs="?", default=None)
+    an.add_argument("--category", default=None)
+    an.add_argument("--tier", default=None,
+                    choices=("safe", "rebuildable", "review", "keep"))
+    an.add_argument("--search", default=None)
+    an.add_argument("--min-size", default=None)
+    an.add_argument("--older-than", default=None)
+    an.add_argument("--sort", default="size",
+                    choices=("size", "name", "age", "category"))
+    an.add_argument("--limit", type=int, default=None)
+    an.add_argument("--user-files", action="store_true")
+    an.add_argument("--suggestions", action="store_true")
+    an.add_argument("--refresh", action="store_true")
+    an.set_defaults(func=cmd_analyze)
 
     lg = sub.add_parser("largest", parents=[common], help="largest directories")
     lg.add_argument("--path", default=None)
