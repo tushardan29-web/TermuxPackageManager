@@ -22,9 +22,12 @@ from .formatter import format_size
 from .package.backend import detect_backend
 from .removal.simulator import simulate_removal
 from .scanner import ensure_fresh, is_stale, run_scan
+from .storage.actions import (
+    build_plan, execute_plan, list_quarantine, restore_action)
 from .storage.analyzer import analyze as analyze_items
 from .storage.analyzer import enrich, summarize
 from .storage.duplicates import find_duplicates
+from .storage.rules import effective_tier
 from .storage.scanner import classify_path, detect_caches, largest_dirs, scan_dir_size
 from .storage.service import build_snapshot, default_roots
 from .storage.versions import find_old_versions
@@ -567,10 +570,10 @@ def cmd_analyze(args, ui, db):
         user_items = selected
         suggestions = []
     elif args.suggestions:
-        selected = analyze_items(
+        selected = [i for i in analyze_items(
             items, category="user-file", search=args.search,
             min_size=min_size, older_than_days=older, sort=args.sort,
-            limit=args.limit, now=now)
+            limit=args.limit, now=now) if i.kind == "file"]
         user_items = selected
         suggestions = selected
     else:
@@ -697,12 +700,155 @@ def cmd_cache(args, ui, db):
     return 0
 
 
+def _collapse_dirs(items):
+    """Drop descendants when an ancestor directory is already selected."""
+    ordered = sorted(items, key=lambda i: len(i.path))
+    kept = []
+    dirs = []
+    for item in ordered:
+        if any(item.path.startswith(d + os.sep) for d in dirs):
+            continue
+        kept.append(item)
+        if item.kind == "dir":
+            dirs.append(item.path)
+    return kept
+
+
+def _clean_storage(args, ui, db):
+    scan_id, items, scanned = _snapshot(args, ui, db)
+    now = int(time.time())
+
+    if args.suggestions:
+        pool = [i for i in analyze_items(items, category="user-file",
+                                         sort="size", now=now)
+                if i.kind == "file"]
+    elif args.category:
+        pool = analyze_items(items, category=args.category, sort="size",
+                             now=now)
+    elif args.select:
+        pool = analyze_items(items, sort="size", now=now)
+    else:
+        pool = [i for i in analyze_items(items, sort="size", now=now)
+                if effective_tier(i, now=now) in ("safe", "rebuildable")]
+
+    pool = _collapse_dirs(pool)
+    plan = build_plan(pool, now=now)
+    actionable = [a for a in plan if a.method in ("delete", "quarantine")]
+    total = sum(int(a.item.bytes or 0) for a in actionable)
+    bytes_ = {"delete": 0, "quarantine": 0}
+    for action in actionable:
+        bytes_[action.method] += int(action.item.bytes or 0)
+
+    if args.json and not args.yes:
+        ui.emit_json({
+            "dry_run": True,
+            "plan": [{"path": a.item.path, "method": a.method,
+                      "bytes": int(a.item.bytes or 0), "note": a.note}
+                     for a in plan],
+            "total_bytes": total,
+            "delete_bytes": bytes_["delete"],
+            "quarantine_bytes": bytes_["quarantine"],
+            "scan": {"scan_id": scan_id, "scanned": scanned},
+        })
+        return 0
+
+    ui.heading("CLEANUP PLAN")
+    if not actionable:
+        ui.line("Nothing to clean.")
+        if args.json:
+            ui.emit_json({"dry_run": True, "plan": [], "total_bytes": 0})
+        return 0
+    for action in plan[:100]:
+        short = action.item.path.replace(os.path.expanduser("~"), "~")
+        ui.line(f"{format_size(action.item.bytes, 1):>10}  "
+                f"{action.method:<10} [{action.item.category}]  {short}")
+    if len(plan) > 100:
+        ui.line(f"... and {len(plan) - 100} more")
+    ui.line(f"\n{len(actionable)} items, {format_size(total, 2)} "
+            f"(delete {format_size(bytes_['delete'], 2)}, "
+            f"quarantine {format_size(bytes_['quarantine'], 2)})")
+    if args.suggestions:
+        ui.line("These are user files. Nothing is selected by default; "
+                "review each item before confirming.")
+
+    proceed = args.yes and not args.dry_run
+    if not args.yes:
+        if not sys.stdin.isatty():
+            ui.line("\n(non-interactive; nothing changed; "
+                    "pass --yes explicitly to act)")
+            if args.json:
+                ui.emit_json({"dry_run": True, "plan": [
+                    {"path": a.item.path, "method": a.method,
+                     "bytes": int(a.item.bytes or 0)} for a in plan],
+                    "total_bytes": total})
+            return 0
+        ui.line("\nType 'yes' to make these changes, anything else cancels: ",
+                )
+        answer = input("> ").strip().lower()
+        if answer != "yes":
+            ui.line("Nothing was changed.")
+            return 0
+        proceed = True
+
+    result = execute_plan(plan, dry_run=not proceed,
+                          confirm=lambda p: True,
+                          quarantine_root=getattr(args, "quarantine_root",
+                                                  None),
+                          audit_path=getattr(args, "audit_path", None))
+    if args.json:
+        ui.emit_json(result.to_dict())
+        return 0
+    ui.line(f"\n{'Would change' if not proceed else 'Changed'}: "
+            f"{format_size(result.bytes, 2)}")
+    for entry in result.skipped:
+        ui.warn(f"skipped {entry['path']}: {entry['reason']}")
+    for entry in result.errors:
+        ui.warn(f"error {entry}")
+    if result.action_id and bytes_["quarantine"]:
+        ui.line(f"Quarantine action: {result.action_id} "
+                f"(restore with `tpm restore --id {result.action_id}`)")
+    return 0
+
+
+def cmd_restore(args, ui, db):
+    if args.action_id:
+        result = restore_action(args.action_id,
+                                audit_path=getattr(args, "audit_path", None))
+        if args.json:
+            ui.emit_json(result.to_dict())
+        else:
+            ui.heading("RESTORE")
+            ui.line(f"Restored: {format_size(result.bytes, 2)}")
+            for entry in result.errors:
+                ui.warn(str(entry))
+    else:
+        actions = list_quarantine()
+        if args.json:
+            ui.emit_json({"quarantine": actions})
+            return 0
+        ui.heading("QUARANTINE")
+        if not actions:
+            ui.line("Nothing in quarantine.")
+        for action in actions:
+            ui.line(f"\n{action['action_id']}")
+            for entry in action["entries"]:
+                ui.line(f"  {format_size(entry.get('size'), 1):>10}  "
+                        f"{entry.get('original')}")
+            ui.line(f"  restore: tpm restore --id {action['action_id']}")
+    return 0
+
+
 def cmd_clean(args, ui, db):
     """Interactive cleanup review with per-category confirmation.
 
     Never deletes without explicit user choice. Shows all detected
     caches + orphan packages, lets user pick what to clean.
     """
+    if (getattr(args, "safe", False) or getattr(args, "select", False) or
+            getattr(args, "category", None) or
+            getattr(args, "suggestions", False) or
+            getattr(args, "dry_run", False)):
+        return _clean_storage(args, ui, db)
     from .cleanup import (clean_apt_cache, clean_pip_cache, clean_npm_cache,
                           clean_cargo_cache, clean_gradle_cache,
                           clean_pacman_cache, clean_orphans)
@@ -1069,9 +1215,25 @@ def build_parser():
     cp = sub.add_parser("cache", parents=[common], help="detect caches")
     cp.set_defaults(func=cmd_cache)
 
-    cl = sub.add_parser("clean", parents=[common], help="interactive cleanup review")
+    cl = sub.add_parser("clean", parents=[common], help="cleanup review")
     cl.add_argument("--yes", action="store_true")
+    cl.add_argument("--safe", action="store_true",
+                    help="plan safe/rebuildable items only")
+    cl.add_argument("--select", action="store_true",
+                    help="review all reclaimable items")
+    cl.add_argument("--category", default=None)
+    cl.add_argument("--suggestions", action="store_true",
+                    help="review user files as suggestions (nothing selected)")
+    cl.add_argument("--dry-run", action="store_true")
+    cl.add_argument("--root", default=None)
+    cl.add_argument("--refresh", action="store_true")
     cl.set_defaults(func=cmd_clean)
+
+    rs = sub.add_parser("restore", parents=[common],
+                        help="list or restore quarantined items")
+    rs.add_argument("--list", action="store_true")
+    rs.add_argument("--id", dest="action_id", default=None)
+    rs.set_defaults(func=cmd_restore)
 
     rm = sub.add_parser("remove", parents=[common], help="remove a package (plan first)")
     rm.add_argument("package")
