@@ -19,7 +19,7 @@ cd tpm && bash install.sh
 pip install .
 
 # Or from .deb (Termux)
-dpkg -i dist/tpm_0.1.0_aarch64.deb
+dpkg -i dist/tpm_0.2.0_aarch64.deb
 ```
 
 ```sh
@@ -28,6 +28,8 @@ tpm scan
 
 # See what is taking space
 tpm list --largest
+tpm storage            # Termux-scoped overview
+tpm analyze --suggestions  # review user files (never auto-selected)
 
 # Check a specific package
 tpm info python
@@ -49,14 +51,18 @@ tpm tui
 | Package analysis | List, search, info, dependencies, reverse dependencies |
 | Dependency classification | EXPLICIT, SHARED, SINGLE-USE, ORPHAN, ESSENTIAL |
 | Removal simulation | Preview cascade effects before any system change |
-| Storage analysis | Home, $PREFIX, caches, proot-distro, per-category breakdown |
+| Storage analysis | Cached Termux scan: categories, tiers, user-file segregation, search/filter |
+| Duplicate detection | Content-hash duplicate groups; keep one copy, quarantine the rest |
+| Old versions | Detects old-version and leftover-installer files |
+| Safe cleanup | Plan + recheck, permanent delete only for safe/rebuildable, quarantine for everything else |
+| Restore & audit | List/restore quarantined actions; JSONL audit log |
 | Cache cleanup | APT, pip, npm, cargo, gradle, pacman, uv -- with interactive confirmation |
 | File listing | Per-package files, largest files, lazy-populated on demand |
 | Health checks | Environment detection, dependency consistency, broken packages |
 | Dual backend | apt/dpkg (Debian/Termux) + pacman (Arch) + uv (Python) with auto-detection |
 | JSON output | Every command supports --json for scripting |
-| Interactive TUI | curses-based terminal UI with auto-resize, scroll indicators, mouse+keyboard |
-| Delete operations | Storage file/folder deletion, package uninstall with simulation and confirmation |
+| Interactive TUI | curses TUI with mouse/touch, arrows, multi-select, storage screens |
+| Delete operations | Package uninstall with simulation; storage cleanup with typed confirmation and quarantine |
 
 ## Installation Requirements
 
@@ -75,6 +81,13 @@ tpm tui
 - Never deletes package files directly
 - Delegates to apt remove / pacman -R after explicit confirmation
 - Simulate before every destructive operation
+- Storage scans never follow symlinks or enter Android shared storage,
+  other apps, or user content outside Termux
+- User Downloads/Documents/media are shown separately and never
+  auto-selected
+- Only `safe`/`rebuildable` tiers can be permanently deleted; user
+  content, backups, old versions, and duplicates are quarantined
+- Every cleanup is rechecked immediately before acting
 - Package names validated before any subprocess call
 - SQLite database is a cache, never authoritative
 - Running as root triggers a warning
@@ -92,8 +105,9 @@ tpm tui
 python3 -m unittest discover -s tests
 ```
 
-63 unit tests covering: dependency parser, graph, removal simulator,
-formatter, validation, database, pacman backend, cleanup, config.
+119 unit tests covering the package/dependency stack plus storage
+walking, classification, duplicates, actions/quarantine, CLI, and TUI
+helpers.
 
 ## License
 

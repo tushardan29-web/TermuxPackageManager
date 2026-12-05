@@ -361,49 +361,146 @@ tpm remove --yes <package>
 
 ## Storage Analysis
 
+The storage analyzer is Termux-scoped and read-only during scanning. It
+never follows symlinks, never enters Android shared storage or other
+apps, and never moves or deletes anything without an explicit action.
+
+### Roots
+
+| Environment | Roots scanned by default |
+|-------------|--------------------------|
+| Termux | `$HOME` and `$PREFIX` |
+| Debian/Ubuntu/Arch | `$HOME` only |
+| Any | `--root PATH` overrides the roots |
+
+`$HOME` is always included. On Termux, `$PREFIX` is included because
+package caches and installed payloads live there.
+
 ### `tpm storage`
 
-Shows a breakdown of storage usage in your home directory.
+Shows a cached overview with categories, reclaimable space, and a
+separate user-files bucket. The first run scans and stores a snapshot;
+later runs reuse it for 10 minutes unless `--refresh` is passed.
 
 ```sh
-$ tpm storage
-TERMUX STORAGE
-20.46 GiB under /data/data/com.termux/files/home (depth 2)
-
-  5.5 GiB   ~/.cache  [caches]
-  5.2 GiB   ~/tmp  [$HOME]
-  2.0 GiB   ~/.cargo  [$HOME]
-  1.8 GiB   ~/.local  [$HOME]
-  1.6 GiB   ~/projects  [$HOME]
-  1.3 GiB   ~/.gradle  [$HOME]
-  1.0 GiB   ~/.npm  [$HOME]
-
-Cache categories:
-  260.25 MiB   pip cache
-  1.04 GiB     npm cache (legacy)
-  1.97 GiB     cargo registry
-  1.19 GiB     gradle cache
+tpm storage
+tpm storage --refresh
+tpm storage --json
 ```
+
+Typical rows include `temp`, `cache`, `build`, `logs`, `backup`,
+`old-version`, `installer`, `packages`, `config`, and `other`.
+`user-file` is reported separately and excluded from reclaimable space.
 
 ### `tpm storage <path>`
 
-Analyze a specific directory.
+Legacy directory drill-down, kept for compatibility. It returns the
+original JSON keys and accepts `--depth`.
 
 ```sh
 tpm storage ~/projects
-tpm storage $PREFIX
+tpm storage "$PREFIX" --depth 3
 ```
 
-### `tpm storage --depth N`
+### `tpm analyze`
 
-Control how many directory levels to traverse.
+Filter and inspect the cached snapshot without rescanning.
 
 ```sh
-tpm storage --depth 1    # Top-level only
-tpm storage --depth 3    # Three levels deep (slower)
+tpm analyze
+tpm analyze --category cache,build
+tpm analyze --tier safe
+tpm analyze --search node_modules
+tpm analyze --min-size 10M --older-than 30
+tpm analyze --sort age --limit 50
+tpm analyze --user-files --json
 ```
 
-### Storage categories
+| Flag | Meaning |
+|------|---------|
+| `--category` | Comma-separated category filter |
+| `--tier` | `safe`, `rebuildable`, `review`, or `keep` |
+| `--search` | Match path or reason text |
+| `--min-size` | Minimum size (`10M`, `1GiB`, bytes) |
+| `--older-than` | Minimum age in days |
+| `--sort` | `size` (default), `name`, `age`, `category` |
+| `--limit` | Maximum rows |
+| `--user-files` | Include user content explicitly |
+| `--suggestions` | Show user files as non-selected suggestions |
+| `--refresh` | Rescan before filtering |
+
+### Categories and tiers
+
+| Tier | Meaning | Cleanup behavior |
+|------|---------|------------------|
+| `safe` | Temporary/cache/build data that can be recreated | May be permanently deleted |
+| `rebuildable` | Recreatable but may need a rebuild (`node_modules`, `.venv`, `target`) | May be permanently deleted |
+| `review` | Backups, old versions, installers, duplicates | Quarantine only |
+| `keep` | User content, configs, essential data | Never auto-selected; quarantine only with explicit per-item action |
+
+User content (`Downloads`, `Documents`, `Pictures`, `Movies`, `Music`,
+`Videos`, `DCIM`, `Desktop`) is always `keep` and is excluded from
+`clean --safe`, default selections, and select-all.
+
+### `tpm duplicates`
+
+Finds content-identical files (minimum 1 MiB by default) using size,
+sample hash, then full hash. One copy is kept; copies are never
+permanently deleted.
+
+```sh
+tpm duplicates
+tpm duplicates --min-size 5M --json
+```
+
+The keep choice prefers user content, then the oldest file, then the
+shortest path. Copy-marked names such as `file (1).txt`, `*.bak`, and
+`*.old` are preferred as the removable copy.
+
+### `tpm clean`
+
+Without storage flags, `tpm clean` keeps the original package/cache
+cleanup review.
+
+Storage cleanup modes:
+
+```sh
+tpm clean --safe              # plan safe/rebuildable items
+tpm clean --safe --dry-run    # show plan, change nothing
+tpm clean --safe --yes        # apply after the plan is shown
+tpm clean --select            # review all reclaimable items
+tpm clean --category cache
+tpm clean --suggestions       # user files, nothing selected by default
+```
+
+Every plan is rechecked immediately before acting. `safe` and
+`rebuildable` items may be deleted; everything else is moved to
+quarantine. Non-interactive input never acts without `--yes`; `--json`
+without `--yes` always emits a dry-run plan.
+
+Quarantine lives at:
+
+```text
+${XDG_DATA_HOME:-~/.local/share}/tpm/quarantine/<action-id>/
+```
+
+Each action has a `manifest.json`; the original path and root are
+recorded. Cross-filesystem moves are copied and verified before the
+source is removed.
+
+### `tpm restore`
+
+```sh
+tpm restore --list            # list quarantine actions
+tpm restore --id ACTION_ID    # restore every entry in an action
+tpm restore --list --json
+```
+
+Restore refuses to overwrite an existing target and refuses paths
+outside their recorded root. Actions are also written to
+`.../tpm/audit.jsonl`.
+
+### Storage categories (legacy view)
 
 | Category | Meaning |
 |----------|---------|
@@ -620,8 +717,13 @@ Auto-resizes to fit terminal window. Usage hints appear on every screen.
 | Dashboard | (home) | Overview stats, navigation hub, terminal size |
 | Package List | `p` | All packages with filtering, sorting, search, delete |
 | Dep Browser | `d` | Browse packages by dependency count, delete |
-| Storage | `s` | Directory tree with sizes, drill-down, file/folder delete |
-| Orphans | `o` | Orphan packages, batch cleanup, individual delete |
+| Storage overview | `s` | Scan progress, category/tier totals, drill-down |
+| Storage items | Enter | Filter/search, multi-select, safe cleanup |
+| User files | `u` | Separated user content; nothing selected by default |
+| Duplicates | `D` | Duplicate groups, per-copy quarantine |
+| Quarantine | `R` | List and restore quarantined actions |
+| Cleanup plan | `c` | Safe/rebuildable plan with typed confirmation |
+| Orphans | `o` | Orphan packages, batch selection, individual delete |
 | Cleanup | `c` | Cache detection, per-item selection and cleanup |
 | Search | `/` | Live search across packages, delete |
 | Package Detail | Enter | Full info, deps, rdeps, files, simulation |
@@ -646,7 +748,9 @@ Auto-resizes to fit terminal window. Usage hints appear on every screen.
 |-----|--------|
 | `p` | Package list |
 | `d` | Dependency browser |
-| `s` | Storage analyzer |
+| `s` | Storage overview |
+| `D` | Duplicate files |
+| `R` | Quarantine restore |
 | `o` | Orphan packages |
 | `c` | Cache cleanup |
 | `/` | Search |
@@ -676,11 +780,48 @@ Auto-resizes to fit terminal window. Usage hints appear on every screen.
 
 ### Storage keys
 
+Storage overview:
+
 | Key | Action |
 |-----|--------|
-| Enter | Drill into directory |
-| `d` | Delete file/folder (with confirmation) |
-| `u` | Go up to parent |
+| Enter | Open category / all items |
+| `u` | User files (never selected by default) |
+| `D` | Duplicate files |
+| `R` | Quarantine restore |
+| `c` | Safe/rebuildable cleanup plan |
+| `r` | Refresh scan |
+| `q` | Back |
+
+Storage items:
+
+| Key | Action |
+|-----|--------|
+| Space / tap checkbox | Toggle selection |
+| Enter / tap again | Toggle selected row |
+| `a` | Select/deselect all visible |
+| `/` | Filter by path/reason |
+| `d` | Plan selected cleanup; type `yes` |
+| `x` / Esc | Clear selection |
+| `u` | User files |
+| `D` | Duplicates |
+| `q` | Back |
+
+Duplicates:
+
+| Key | Action |
+|-----|--------|
+| Space | Select a copy to quarantine (keep row is never selected) |
+| `a` | Select/deselect all copies |
+| `d` | Quarantine selected copies; type `yes` |
+| `q` | Back |
+
+Quarantine:
+
+| Key | Action |
+|-----|--------|
+| Enter | Restore selected action; type `yes` |
+| `r` | Refresh listing |
+| `q` | Back |
 
 ### Cache/cleanup keys
 
@@ -698,15 +839,22 @@ Every destructive action in the TUI requires explicit confirmation:
 - **Cache cleanup**: Shows WARNING with file path and size, must type
   `yes` to proceed
 - **Orphan removal**: Shows which packages will be removed, requires
-  confirmation
+  typed `yes`
 - **Package removal**: Full simulation shown, then typed `yes` required
-- **No accidental deletions**: Escape or any other key cancels
+- **Storage cleanup**: Recheck + plan shown, then typed `yes`; only
+  safe/rebuildable items are deleted, everything else is quarantined
+- **User files**: Never selected by default and never selected by
+  `a` on the suggestions screen
+- **Restore**: Requires typed `yes`; refuses existing targets
+- **No accidental deletions**: Escape cancels every confirmation
 
 ### Mouse support
 
-The TUI supports SGR mouse protocol. Click on list items to select,
-click buttons to activate. Works in terminals that support mouse events
-(kitty, alacritty, wezterm, xterm with mouse tracking).
+The TUI supports SGR mouse protocol and touch-generated clicks.
+Tap a row to select it, tap it again to open/toggle it, tap the checkbox
+area to select without opening, and use the wheel to scroll. Works in
+terminals that support mouse events (Termux, kitty, alacritty, wezterm,
+xterm with mouse tracking).
 
 ---
 

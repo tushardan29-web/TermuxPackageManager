@@ -44,7 +44,7 @@ jobs:
         run: |
           rm -rf build
           mkdir -p dist
-          bash build-deb.sh --prefix=/data/data/com.termux/files/usr --version=0.1.0
+          bash build-deb.sh --prefix=/data/data/com.termux/files/usr --version=0.2.0
           # Sanity: the deb must not contain /opt
           if tar tf dist/tpm_*.deb 2>/dev/null | grep -q "^opt/"; then
             echo "FAIL: .deb contains /opt entries"

@@ -5,7 +5,7 @@
 # on Termux, and /usr when run on Debian/Ubuntu. Override with --prefix=PATH.
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 PKG_NAME="tpm"
 
 detect_prefix() {

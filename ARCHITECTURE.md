@@ -30,8 +30,8 @@ modules. No logic is duplicated.
 
 | Module | Purpose |
 |--------|---------|
-| `cli.py` | Argparse entry point, 18 commands, JSON output |
-| `tui.py` | Interactive TUI (curses-based), 10 screen types, auto-resize, mouse+keyboard |
+| `cli.py` | Argparse entry point, 21 commands, JSON output |
+| `tui.py` | curses TUI, mouse/touch, multi-select, storage screens |
 | `core.py` | SystemState loading, freshness checks |
 | `scanner.py` | Scan orchestration, staleness detection |
 | `database.py` | SQLite index with schema, indexes, read/write |
@@ -44,7 +44,15 @@ modules. No logic is duplicated.
 | `dependency/graph.py` | Adjacency-based dependency graph |
 | `removal/simulator.py` | Graph reachability removal simulation |
 | `package/backend.py` | Backend abstraction + AptBackend + PacmanBackend + UvBackend |
-| `storage/scanner.py` | Filesystem scanner, cache detection |
+| `storage/scanner.py` | Legacy filesystem scanner, cache detection |
+| `storage/walker.py` | Depth-limited walker; symlink/protected pruning |
+| `storage/rules.py` | Category/tier classification and protection |
+| `storage/analyzer.py` | Filtering, sorting, summaries, suggestions |
+| `storage/service.py` | Root detection and cached snapshot orchestration |
+| `storage/index.py` | Snapshot persistence and option hashing |
+| `storage/duplicates.py` | Content-hash duplicate detection |
+| `storage/versions.py` | Old-version / leftover-installer detection |
+| `storage/actions.py` | Plans, recheck, quarantine, restore, audit |
 
 ## Backend Abstraction
 
@@ -171,6 +179,31 @@ CREATE TABLE files (
     PRIMARY KEY(package_id, path)
 );
 
+CREATE TABLE storage_scans (
+    scan_id TEXT PRIMARY KEY,
+    roots TEXT,
+    options_hash TEXT,
+    started_at INTEGER,
+    finished_at INTEGER,
+    total_bytes INTEGER,
+    item_count INTEGER
+);
+
+CREATE TABLE storage_items (
+    scan_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    root TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    apparent_bytes INTEGER NOT NULL,
+    mtime INTEGER NOT NULL,
+    category TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    reason TEXT,
+    flags TEXT,
+    PRIMARY KEY(scan_id, path)
+);
+
 CREATE TABLE storage_paths (
     path TEXT PRIMARY KEY,
     size INTEGER,
@@ -210,6 +243,20 @@ cleanup:
   user selects categories
   per-category: clean_apt_cache, clean_pip_cache, etc.
   report cleaned bytes
+
+storage snapshot:
+  default_roots() -> [$HOME] or [$HOME, $PREFIX on Termux]
+  load_snapshot(db, roots, options, max_age=600) -> cached items
+  walk_roots(roots, progress) -> entries (no symlinks, protected pruning)
+  classify(entry) -> category + base tier
+  save_snapshot(db, items, roots, options)
+
+storage action:
+  analyze(items) -> filtered items (user files excluded by default)
+  build_plan(items) -> planned delete/quarantine/skip
+  recheck(plan) -> verify size/mtime/path before acting
+  execute_plan() -> delete safe/rebuildable; quarantine the rest
+  audit -> $XDG_DATA_HOME/tpm/audit.jsonl
 ```
 
 ## TUI Architecture
@@ -231,7 +278,12 @@ App
 | PkgList | Filterable/sortable package table with search, delete |
 | Detail | Full info, deps, rdeps, files, simulation |
 | ConfirmRemoval | Simulation display, typed confirmation before removal |
-| Storage | Directory browser with sizes, drill-down, file/folder delete |
+| StorageOverview | Async scan progress, category/tier totals, drill-down |
+| AnalyzerScreen | Filter/search, multi-select, safe cleanup |
+| CleanupPreview | Safe/rebuildable plan, typed confirmation |
+| DuplicatesScreen | Duplicate groups, per-copy quarantine |
+| RestoreScreen | Quarantine actions and restore |
+| Storage | Legacy directory browser with sizes, drill-down |
 | CacheScreen | Cache detection, per-item selection and cleanup |
 | Orphans | Orphan list, batch selection, individual delete |
 | DepBrowser | Packages sorted by dependency count, delete |
@@ -241,7 +293,10 @@ App
 
 - curses raw terminal mode for instant key response
 - Mouse support via ALL_MOUSE_EVENTS | REPORT_MOUSE_POSITION
-- Vi keys (j/k) + arrow keys on all lists
+- Vi keys (j/k) + arrow keys, Home/End, PageUp/PageDown on all lists
+- Mouse/touch: tap selects, tap again opens/toggles, checkbox tap
+  selects, wheel scrolls
+- Multi-select via Space/`a` on cache, orphan, storage, and duplicate lists
 - Screen stack: push (enter detail), pop (back), replace (navigate)
 - Auto-resize on terminal size change (KEY_RESIZE)
 - Scroll indicators (^^/vv) for out-of-bounds content
@@ -250,6 +305,10 @@ App
 
 - Cache cleanup: shows WARNING panel with path/size, requires typing "yes"
 - Package removal: shows simulation (cascade, retained, recovery), requires typing "yes"
-- Storage delete: shows path/size, requires typing "yes"
-- Orphan cleanup: batch selection, confirmation dialog
+- Storage cleanup: plan + immediate recheck, then typed "yes"; only
+  safe/rebuildable items are deleted, everything else is quarantined
+- Storage scans never follow symlinks or enter Android shared storage
+- User content is never auto-selected and never selected by `a` on the
+  suggestions screen
+- Restore requires typed "yes" and refuses existing targets
 - No destructive action executes without explicit typed confirmation

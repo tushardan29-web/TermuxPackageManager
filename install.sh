@@ -33,7 +33,7 @@ XDG_DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 XDG_STATE="${XDG_STATE_HOME:-$HOME/.local/state}"
 XDG_CONFIG="${XDG_CONFIG_HOME:-$HOME/.local/config}"
 
-mkdir -p "$XDG_DATA/tpm" "$XDG_STATE/tpm" "$XDG_CONFIG/tpm"
+mkdir -p "$XDG_DATA/tpm" "$XDG_DATA/tpm/quarantine" "$XDG_STATE/tpm" "$XDG_CONFIG/tpm"
 
 echo "  data:    $XDG_DATA/tpm/"
 echo "  state:   $XDG_STATE/tpm/"
@@ -70,7 +70,9 @@ if command -v tpm >/dev/null 2>&1; then
     echo "  tpm list         # list all packages"
     echo "  tpm info python  # package details"
     echo "  tpm remove --simulate python  # see what would happen"
-    echo "  tpm tui          # interactive terminal UI"
+    echo "  tpm storage      # Termux storage overview"
+    echo "  tpm analyze --suggestions     # review user files safely"
+    echo "  tpm tui          # interactive terminal UI (mouse/touch)"
     echo ""
 else
     echo ""

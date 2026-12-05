@@ -2,16 +2,16 @@
 
 ## Project
 
-tpm v0.1.0 -- Termux Package Manager & Storage Analyzer.
+tpm v0.2.0 -- Termux Package Manager & Storage Analyzer.
 Works on Termux (Android), Debian/Ubuntu, and Arch Linux.
-Python 3.10+, rich for TUI, SQLite for index.
+Python 3.10+, curses for TUI, SQLite for index.
 
 ## Key Modules
 
 | Module | Purpose |
 |--------|---------|
-| `src/tpm/cli.py` | 18 CLI commands, argparse, JSON output |
-| `src/tpm/tui.py` | Rich-based interactive TUI, 10 screen types |
+| `src/tpm/cli.py` | 21 CLI commands, argparse, JSON output |
+| `src/tpm/tui.py` | curses TUI, mouse/touch, multi-select, storage screens |
 | `src/tpm/core.py` | SystemState loading, freshness checks |
 | `src/tpm/scanner.py` | Scan orchestration, staleness detection |
 | `src/tpm/database.py` | SQLite index, schema, read/write |
@@ -24,7 +24,14 @@ Python 3.10+, rich for TUI, SQLite for index.
 | `src/tpm/dependency/graph.py` | Adjacency graph, classification |
 | `src/tpm/removal/simulator.py` | Graph reachability simulation |
 | `src/tpm/package/backend.py` | AptBackend + PacmanBackend |
-| `src/tpm/storage/scanner.py` | Filesystem scanner, cache detection |
+| `src/tpm/storage/scanner.py` | Legacy filesystem scanner, cache detection |
+| `src/tpm/storage/walker.py` | Depth-limited walker, symlink/protected pruning |
+| `src/tpm/storage/rules.py` | Category/tier classification, protection |
+| `src/tpm/storage/analyzer.py` | Filtering, sorting, summaries, suggestions |
+| `src/tpm/storage/service.py` | Root detection, cached snapshot orchestration |
+| `src/tpm/storage/duplicates.py` | Content-hash duplicate detection |
+| `src/tpm/storage/versions.py` | Old-version and leftover-installer detection |
+| `src/tpm/storage/actions.py` | Plans, recheck, quarantine, restore, audit |
 
 ## Backend Details
 
@@ -45,8 +52,10 @@ directly; `pacman -Ql` for file lists; `%REASON%` for explicit/dependency.
 python3 -m unittest discover -s tests
 ```
 
-8 test files: test_parser, test_graph, test_simulator, test_formatter,
-test_validation, test_database, test_pacman, test_cleanup.
+Storage tests: test_walker, test_index, test_rules, test_cli_storage,
+test_duplicates, test_actions, test_cli_actions, test_tui_storage.
+Legacy tests: parser, graph, simulator, formatter, validation, database,
+pacman, cleanup.
 
 ## Safety Rules
 
@@ -55,11 +64,17 @@ test_validation, test_database, test_pacman, test_cleanup.
 - Read-only inspection only during development
 - Subprocess argument arrays, never shell strings
 - Validate package names via `tpm.validation`
+- Storage scans are read-only; never follow symlinks or enter
+  Android shared storage / other apps
+- Only `safe`/`rebuildable` tiers may be permanently deleted; user
+  content, backups, old versions and duplicates go to quarantine
+- Destructive CLI paths require explicit `--yes`; TUI requires typed `yes`
 
 ## CLI Commands
 
 scan, rescan, list, search, info, deps, rdeps, orphans, files,
-storage, largest, cache, clean, remove, doctor, tui, version, help
+storage, analyze, duplicates, largest, cache, clean, restore,
+remove, doctor, tui, version, help
 
 ## JSON Output
 
