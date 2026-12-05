@@ -24,8 +24,10 @@ from .removal.simulator import simulate_removal
 from .scanner import ensure_fresh, is_stale, run_scan
 from .storage.analyzer import analyze as analyze_items
 from .storage.analyzer import enrich, summarize
+from .storage.duplicates import find_duplicates
 from .storage.scanner import classify_path, detect_caches, largest_dirs, scan_dir_size
 from .storage.service import build_snapshot, default_roots
+from .storage.versions import find_old_versions
 from .storage.walker import ScanProgress
 from .validation import validate_package_name
 
@@ -621,6 +623,52 @@ def cmd_analyze(args, ui, db):
     return 0
 
 
+def cmd_duplicates(args, ui, db):
+    scan_id, items, scanned = _snapshot(args, ui, db)
+    min_size = parse_size(args.min_size, 1024 * 1024)
+    progress = ScanProgress()
+    enabled = sys.stderr.isatty() and not args.json
+    finish = _progress_stop(progress, enabled)
+    try:
+        groups = find_duplicates(items, min_size=min_size, progress=progress)
+    finally:
+        finish()
+    old_versions = find_old_versions(items)
+    reclaimable = sum(g.reclaimable_bytes for g in groups)
+
+    if args.json:
+        ui.emit_json({
+            "roots": default_roots() if not getattr(args, "root", None)
+            else [os.path.abspath(os.path.expanduser(args.root))],
+            "groups": [g.to_dict() for g in groups],
+            "old_versions": [i.to_dict() for i in old_versions],
+            "reclaimable_bytes": reclaimable,
+            "scan": {"scan_id": scan_id, "scanned": scanned,
+                     "cached": not scanned},
+        })
+        return 0
+
+    ui.heading("DUPLICATES (read-only)")
+    if not groups:
+        ui.line(f"No duplicate files at or above {format_size(min_size, 1)}.")
+    for n, group in enumerate(groups, 1):
+        keep = group.keep.path.replace(os.path.expanduser("~"), "~")
+        ui.line(f"\n[{n}] {format_size(group.size, 1)} each, "
+                f"reclaimable {format_size(group.reclaimable_bytes, 1)}")
+        ui.line(f"  keep:  {keep}")
+        for copy in group.copies:
+            short = copy.path.replace(os.path.expanduser("~"), "~")
+            ui.line(f"  extra: {short}")
+    if old_versions:
+        ui.line("\nInactive versions (review only):")
+        for item in old_versions[:30]:
+            short = item.path.replace(os.path.expanduser("~"), "~")
+            ui.line(f"{format_size(item.bytes, 1):>10}  {short}")
+    ui.line(f"\nPotential recovery: {format_size(reclaimable, 2)}")
+    ui.line("Nothing was deleted.")
+    return 0
+
+
 def cmd_largest(args, ui, db):
     path = os.path.abspath(os.path.expanduser(args.path or "~"))
     items = largest_dirs(path, limit=15, max_depth=args.depth)
@@ -1005,6 +1053,13 @@ def build_parser():
     an.add_argument("--suggestions", action="store_true")
     an.add_argument("--refresh", action="store_true")
     an.set_defaults(func=cmd_analyze)
+
+    dupp = sub.add_parser("duplicates", parents=[common],
+                          help="find duplicate files (read-only)")
+    dupp.add_argument("root", nargs="?", default=None)
+    dupp.add_argument("--min-size", default=None)
+    dupp.add_argument("--refresh", action="store_true")
+    dupp.set_defaults(func=cmd_duplicates)
 
     lg = sub.add_parser("largest", parents=[common], help="largest directories")
     lg.add_argument("--path", default=None)
