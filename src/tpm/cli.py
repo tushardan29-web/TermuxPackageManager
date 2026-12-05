@@ -532,8 +532,9 @@ def cmd_storage(args, ui, db):
         return 0
 
     ui.heading("TERMUX STORAGE")
+    root_count = 1 if getattr(args, "root", None) else len(default_roots())
     ui.line(f"\nTotal: {format_size(summary['total_bytes'], 2)} "
-            f"across {len(default_roots())} root(s)")
+            f"across {root_count} root(s)")
     ui.line(f"Safe/rebuildable recovery: "
             f"{format_size(summary['reclaimable_bytes'], 2)}")
     ui.line("")
