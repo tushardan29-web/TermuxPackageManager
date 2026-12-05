@@ -31,6 +31,10 @@ storage (`~/storage`), other apps, or files outside those roots.
 - Fast first paint and a visible progress indicator on long scans.
 - Identify: temp files, caches, logs, build artifacts, backups, duplicate
   files, old versions/copies, essential/config files.
+- **Segregate user files** (Downloads, Documents, Pictures, Movies, Music and
+  similar) into their own visible bucket. They are never part of safe cleanup
+  and never deleted blindly; at most they appear as non-selected "additional
+  suggestions" that require explicit per-item review.
 - Search and filtering by name, category, tier, size, age, and path.
 - Safe deletion with an explicit confirmation before every change.
 - Recoverable deletion for non-regenerable data (quarantine + restore).
@@ -107,7 +111,9 @@ inside `$HOME` cannot leak the analysis to another volume.
   `project`, `version`, `duplicate_group`.
 - **Category** — what the thing is: `temp`, `cache`, `build`, `logs`,
   `backup`, `duplicate`, `old-version`, `packages`, `installer`, `media`,
-  `essential`, `config`, `other`.
+  `user-file`, `essential`, `config`, `other`. `user-file` covers anything in
+  the user's own content areas (`Downloads`, `Documents`, `Pictures`,
+  `Movies`, `Music`, and similar), including installers/archives found there.
 - **Tier** — how safe it is:
   - `safe` — regenerable, no user data (caches, temp, `__pycache__`).
   - `rebuildable` — safe but costs a rebuild/download (`node_modules`,
@@ -144,7 +150,8 @@ Examples (non-exhaustive):
 | `*.log` / `logs/` older than 30 days | logs | review | diagnostic history |
 | `*.bak`, `*.old`, `*~`, `* (1)`, `* - Copy` | old-version | review | stale copy, verify first |
 | `$HOME/.proot-distro/installed/*` | backup | review | distribution image |
-| Archives/installers in `$HOME` older than 30 days | installer | review | may be re-downloadable |
+| Anything under `Downloads`, `Documents`, `Pictures`, `Movies`, `Music` | user-file | keep | user content; never auto-deleted |
+| Installers/archives inside a user-file area | user-file | keep | only a non-selected additional suggestion |
 | `.ssh`, `.git`, `.config`, package DBs | essential | keep | never delete |
 
 Ambiguity is resolved conservatively: if a marker file is missing, a rule
@@ -157,6 +164,25 @@ effective tier (e.g. temp older than 7 days, logs older than 30 days) is
 computed whenever items are listed and again during the pre-action re-check.
 This prevents a cached "safe" label from surviving a file crossing an age
 threshold.
+
+### User files are segregated and protected
+
+User content is a first-class, separate bucket — not junk:
+
+- `Downloads`, `Documents`, `Pictures`, `Movies`, `Music`, and equivalent
+  user content areas are classified `user-file` / `keep`. They are shown on
+  their own ("User files") in the overview and analyzer, with size, age, and
+  search/filter, but are excluded from reclaimable totals.
+- `clean --safe` and the default `clean --select` plan **never** include
+  `user-file` items, and no user file is ever pre-selected.
+- Large, old, or duplicate-looking user files may be surfaced only under an
+  **Additional suggestions** view. Entering that view requires an explicit
+  flag (`--suggestions` / `S` in the TUI), starts with nothing selected, and
+  every deletion is per-item, quarantined, and requires typed confirmation.
+- A duplicate group that contains a user file keeps the user-file copy
+  preferentially and only ever suggests removing verified non-kept copies.
+- The analyzer never assumes a file is disposable because of its name or
+  location alone.
 
 ## Duplicate detection
 
@@ -227,6 +253,10 @@ This is the most important part of the design.
    cover each protected pattern and symlink escapes.
 7. **Never follow symlinks**; use `lstat`/`follow_symlinks=False`.
 8. **No shell strings** for any command execution; argument arrays only.
+9. **User files are opt-in only.** `user-file` items are excluded from safe
+   cleanup, default selections, select-all, and reclaimable totals. They may
+   only be acted on from the explicit Additional suggestions view, one item at
+   a time, always quarantined, with typed confirmation.
 
 ## Deletion UX
 
@@ -238,13 +268,20 @@ This is the most important part of the design.
   behaviour and JSON shape, with new keys added additively.
 - `tpm analyze [root]` — detailed items with `--category`, `--tier`,
   `--search`, `--min-size`, `--older-than`, `--sort`, `--limit`, `--json`.
-  With no root it uses the same default root set as `storage`.
+  With no root it uses the same default root set as `storage`. User files are
+  shown in their own section; `--suggestions` additionally lists large/old/
+  duplicate-looking user files, none selected.
+- `tpm analyze --user-files` — dedicated user-content view: Downloads,
+  Documents, media, with size/age/search and no delete actions in the default
+  view.
 - `tpm duplicates [root]` — read-only duplicate groups and reclaimable bytes.
 - `tpm clean --safe` — scan, show safe-tier plan, confirm once, then remove
-  safe/rebuildable items (preview lists every path). It does **not** run
-  `apt autoremove`/`pacman -Rns` or remove packages.
+  safe/rebuildable items (preview lists every path). It **never** includes
+  `user-file` items, and it does **not** run `apt autoremove`/`pacman -Rns`
+  or remove packages.
 - `tpm clean --select` — interactive multi-select plan (default plan is
-  nothing selected).
+  nothing selected; user files are absent unless the Additional suggestions
+  view is entered).
 - `tpm clean --category cache --tier review` — explicit filtered cleanup;
   review items are quarantined.
 - `tpm restore --list` / `tpm restore --id ID` — undo quarantined changes.
@@ -262,10 +299,17 @@ would execute. Non-interactive stdin prints the plan and does nothing unless
 
 - New **Storage Overview** screen: category/tier summary, total size,
   drill-down, filter (`/`), sort, refresh (`r`), safe-clean (`c`), duplicate
-  scan (`D`), restore (`R`), help (`?`).
+  scan (`D`), restore (`R`), help (`?`). A separate **User files** row opens
+  the user-content view and is visually distinct from reclaimable space.
 - **Analyzer** screen: scrollable/filterable item list with category, tier,
   size, age, reason; multi-select; detail pane.
-- **Duplicates** screen: groups with kept copy marked, selectable extras.
+- **User files** screen: Downloads, Documents, Pictures, Movies, Music with
+  size/age/search; no delete key by default; an `S` "Additional suggestions"
+  mode lists only explicit, non-selected candidates and requires typed
+  confirmation + quarantine.
+- **Duplicates** screen: groups with kept copy marked, selectable extras;
+  groups containing user files keep the user-file copy and label the rest as
+  suggestions only.
 - **Confirm modal** reused everywhere: count, bytes, tier mix, destination
   (delete vs quarantine), and `y` for safe / type `yes` for review/danger.
 - Progress overlay while scanning or hashing, showing current path, dirs,
@@ -335,10 +379,12 @@ upgrade automatically; deleting the DB remains safe.
 
 - All read commands keep stdout valid JSON in `--json` mode; diagnostics and
   progress go to stderr.
-- `storage` JSON: `{root, total_bytes, categories: [...], tiers: [...],
-  largest: [...], scan: {...}}`.
-- `analyze` JSON: `{root, filters, items: [{path, bytes, category, tier,
-  reason, mtime}], total_bytes, scan}`.
+- `storage` JSON: `{roots, total_bytes, categories: [...], tiers: [...],
+  user_files: {bytes, count, areas: [...]}, largest: [...], scan: {...}}`.
+- `analyze` JSON: `{roots, filters, items: [{path, bytes, category, tier,
+  reason, mtime}], user_files: [...], suggestions: [...], total_bytes,
+  scan}`. `suggestions` is always present but empty unless `--suggestions`
+  is passed, and is never selected by default.
 - `duplicates` JSON: `{groups: [{hash, size, keep, copies: [...],
   reclaimable_bytes}], reclaimable_bytes}`.
 - `clean` JSON: `{dry_run, items, total_bytes, results: [...]}`.
@@ -374,6 +420,10 @@ New tests (temp dirs only, never real user files):
 - rules: every table rule, outermost-ancestor inheritance, marker-file
   requirements, protected paths/credentials.
 - analyzer: totals, search, filters (category/tier/size/age), sorting.
+- user files: Downloads/Documents/media are `user-file`/`keep`; excluded from
+  reclaimable totals, `clean --safe`, default selection and select-all; only
+  appear under `--suggestions` with nothing preselected; deletion requires
+  typed confirmation and quarantine.
 - duplicates: size grouping, sample/full hash, keep-copy choice, hardlink
   exclusion, min-size, cancelling.
 - actions: plan construction, confirmation gate, re-check on changed
@@ -453,6 +503,10 @@ Each milestone ends with tests + `git add`/`commit`/`push`.
   overview.
 - Cross-filesystem quarantine uses verified copy, not a silent refusal, and
   fails closed on insufficient space or verification error.
+- User content areas are `user-file`/`keep`, shown separately, excluded from
+  reclaimable totals and safe cleanup, and only offered as non-selected
+  Additional suggestions behind an explicit flag with per-item typed
+  confirmation + quarantine.
 
 ## What is left to the builder
 
