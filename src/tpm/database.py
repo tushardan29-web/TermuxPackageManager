@@ -4,6 +4,7 @@ Source of truth is always dpkg + the filesystem. Deleting this file
 is always safe; `tpm rescan` rebuilds it.
 """
 
+import json
 import os
 import sqlite3
 import time
@@ -49,9 +50,36 @@ CREATE TABLE IF NOT EXISTS scan_metadata (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS storage_scans (
+    scan_id TEXT PRIMARY KEY,
+    roots TEXT,
+    options_hash TEXT,
+    started_at INTEGER,
+    finished_at INTEGER,
+    total_bytes INTEGER,
+    item_count INTEGER
+);
+CREATE TABLE IF NOT EXISTS storage_items (
+    scan_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    root TEXT,
+    kind TEXT,
+    bytes INTEGER,
+    apparent_bytes INTEGER,
+    mtime INTEGER,
+    category TEXT,
+    tier TEXT,
+    reason TEXT,
+    flags TEXT,
+    PRIMARY KEY(scan_id, path)
+);
 CREATE INDEX IF NOT EXISTS idx_packages_name ON packages(name);
 CREATE INDEX IF NOT EXISTS idx_deps_depname ON dependencies(dependency_name);
 CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
+CREATE INDEX IF NOT EXISTS idx_storage_scans_hash
+    ON storage_scans(options_hash);
+CREATE INDEX IF NOT EXISTS idx_storage_items_scan
+    ON storage_items(scan_id);
 """
 
 
@@ -131,6 +159,60 @@ class Database:
             "INSERT OR REPLACE INTO storage_paths(path, size, category, "
             "scanned_at) VALUES(?,?,?,?)",
             [(p, s, c, now) for p, s, c in entries])
+        self.conn.commit()
+
+    # ---- storage snapshot -----------------------------------------
+    def save_storage_scan(self, scan_id, roots, options_hash, started_at,
+                          finished_at, total_bytes, item_count):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO storage_scans(scan_id, roots, "
+            "options_hash, started_at, finished_at, total_bytes, item_count) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (scan_id, json.dumps(list(roots)), options_hash, int(started_at),
+             int(finished_at), int(total_bytes), int(item_count)))
+        self.conn.commit()
+
+    def load_storage_scan(self, options_hash):
+        return self.conn.execute(
+            "SELECT * FROM storage_scans WHERE options_hash=? "
+            "ORDER BY finished_at DESC LIMIT 1",
+            (options_hash,)).fetchone()
+
+    def save_storage_items(self, scan_id, items):
+        rows = []
+        for item in items:
+            data = item.to_dict() if hasattr(item, "to_dict") else dict(item)
+            rows.append((
+                scan_id, data["path"], data.get("root"), data.get("kind"),
+                int(data.get("bytes") or 0),
+                int(data.get("apparent_bytes") or 0),
+                int(data.get("mtime") or 0),
+                data.get("category"), data.get("tier"),
+                data.get("reason") or "",
+                json.dumps(list(data.get("flags") or []))))
+        cur = self.conn.cursor()
+        cur.execute("DELETE FROM storage_items WHERE scan_id=?", (scan_id,))
+        cur.executemany(
+            "INSERT OR REPLACE INTO storage_items(scan_id, path, root, kind, "
+            "bytes, apparent_bytes, mtime, category, tier, reason, flags) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
+        self.conn.commit()
+        return len(rows)
+
+    def load_storage_items(self, scan_id):
+        return self.conn.execute(
+            "SELECT * FROM storage_items WHERE scan_id=? ORDER BY bytes DESC",
+            (scan_id,)).fetchall()
+
+    def prune_storage_scans(self, keep=5):
+        rows = self.conn.execute(
+            "SELECT scan_id FROM storage_scans ORDER BY finished_at DESC "
+            "LIMIT -1 OFFSET ?", (int(keep),)).fetchall()
+        for row in rows:
+            self.conn.execute("DELETE FROM storage_items WHERE scan_id=?",
+                              (row["scan_id"],))
+            self.conn.execute("DELETE FROM storage_scans WHERE scan_id=?",
+                              (row["scan_id"],))
         self.conn.commit()
 
     # ---- read ------------------------------------------------------
