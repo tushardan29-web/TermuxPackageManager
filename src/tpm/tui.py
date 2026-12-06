@@ -2045,6 +2045,32 @@ class RestoreScreen(Screen):
             self.confirm_buf = ""
         return None
 
+class StartScreen(Screen):
+    title = "TPM Storage Analyzer"
+    hint = "1. Scan storage   2. Cache   3. User files   4. Quit"
+
+    def __init__(self):
+        super().__init__()
+        self.choice = None
+
+    def draw(self, ctx):
+        ctx.stdscr.addnstr(2, 2, self.title, ctx.w - 4, curses.color_pair(C_CYAN) | curses.A_BOLD)
+        ctx.stdscr.addnstr(4, 2, self.hint, ctx.w - 4, curses.color_pair(C_WHITE))
+        ctx.stdscr.addnstr(6, 2, "Press 1-4 or Q to quit", ctx.w - 4, curses.color_pair(C_YELLOW))
+
+    def key(self, ctx, k):
+        if k == ord('q') or k == 27:
+            return "quit"
+        if k in (ord('1'), ord('2'), ord('3'), ord('4')):
+            self.choice = chr(k)
+            if self.choice == '1':
+                return "push:storage"
+            elif self.choice == '2':
+                return "push:analyzer:cache"
+            elif self.choice == '3':
+                return "push:analyzer:userfiles"
+            return None
+            return None
 
 # ── app ──────────────────────────────────────────────────────────────────
 
@@ -2053,6 +2079,8 @@ def _make_screen(spec):
     parts = spec.split(":", 2)
     kind = parts[1] if len(parts) > 1 else ""
     arg = parts[2] if len(parts) > 2 else ""
+    if kind == "start":
+        return StartScreen()
     if kind == "pkglist":
         return PkgList()
     if kind == "detail":
@@ -2089,7 +2117,7 @@ class App:
     def __init__(self, stdscr):
         self.ctx = Ctx(stdscr=stdscr)
         self.ctx.refresh_size()
-        self.stack: List[Screen] = [Dashboard()]
+        self.stack: List[Screen] = [StartScreen()]
 
     def run(self):
         stdscr = self.ctx.stdscr
