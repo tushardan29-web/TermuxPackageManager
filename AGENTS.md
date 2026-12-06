@@ -2,7 +2,7 @@
 
 ## Project
 
-tpm v0.2.0 -- Termux Package Manager & Storage Analyzer.
+tpm v0.3.0 -- Termux Package Manager & Storage Analyzer.
 Works on Termux (Android), Debian/Ubuntu, and Arch Linux.
 Python 3.10+, curses for TUI, SQLite for index.
 

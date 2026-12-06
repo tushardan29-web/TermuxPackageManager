@@ -19,7 +19,7 @@ cd tpm && bash install.sh
 pip install .
 
 # Or from .deb (Termux)
-dpkg -i dist/tpm_0.2.0_*.deb
+dpkg -i dist/tpm_0.3.0_*.deb
 ```
 
 ```sh
@@ -28,16 +28,12 @@ tpm scan
 
 # See what is taking space
 tpm list --largest
-tpm storage            # Termux-scoped overview
-tpm analyze --suggestions  # review user files (never auto-selected)
-
-# Check a specific package
-tpm info python
-
-# Preview removal safely (no system changes)
-tpm remove --simulate python
-
-# Find orphans
+tpm storage            # Termux‑scoped overview (cached snapshot)
+tpm analyze            # filterable storage analysis (--category, --tier, --search, etc.)
+tpm duplicates         # find duplicate files (read‑only)
+tpm clean --safe       # plan safe/rebuildable cleanup
+tpm clean --suggestions # review user files as non‑selected suggestions
+tpm restore --list     # list quarantined actions
 tpm orphans
 
 # Interactive TUI
@@ -112,3 +108,5 @@ helpers.
 ## License
 
 MIT
+
+See also [USAGE.md](USAGE.md) for a quick‑reference cheat‑sheet.

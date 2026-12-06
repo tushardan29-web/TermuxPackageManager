@@ -1512,8 +1512,8 @@ class StorageOverview(Screen):
 
 class AnalyzerScreen(Screen):
     title = "Storage Items"
-    hint = ("Space:select  a:all  d:clean  /:filter  u:user files  "
-            "D:duplicates  Esc:clear  q:back")
+    hint = ("Space:select  Enter:open  ←/→:fold  a:all  d:clean  "
+            "/:filter  u:user files  D:duplicates  Esc:clear  q:back")
 
     def __init__(self, category=None, tier=None, user_files=False,
                  suggestions=False):
@@ -1532,6 +1532,43 @@ class AnalyzerScreen(Screen):
         self.result = None
         self._all_items = None
         self._filter_key = None
+        self.expanded = set()
+        self.rows = []
+
+    def _flat_mode(self):
+        return bool(self.search) or self.suggestions or self.user_files
+
+    def _build_rows(self):
+        self.rows = []
+        if self._flat_mode():
+            for item in self.items:
+                self.rows.append((item, 0))
+            return
+        by_path = {i.path: i for i in self.items}
+        children = {}
+        roots = []
+        for item in self.items:
+            parent = os.path.dirname(item.path)
+            if parent in by_path and parent != item.path:
+                children.setdefault(parent, []).append(item)
+            else:
+                roots.append(item)
+
+        def sort_key(i):
+            return (0 if i.kind == "dir" else 1, -int(i.bytes or 0))
+
+        roots.sort(key=sort_key)
+        for key in children:
+            children[key].sort(key=sort_key)
+
+        def add(item, depth):
+            self.rows.append((item, depth))
+            if item.kind == "dir" and item.path in self.expanded:
+                for child in children.get(item.path, []):
+                    add(child, depth + 1)
+
+        for root in roots:
+            add(root, 0)
 
     def _load(self, ctx, refresh=False):
         key = (self.search, self.category, self.tier)
@@ -1547,6 +1584,7 @@ class AnalyzerScreen(Screen):
             suggestions=self.suggestions)
         self.selected = {p for p in self.selected
                          if any(i.path == p for i in self.items)}
+        self._build_rows()
 
     def draw(self, ctx):
         try:
@@ -1560,8 +1598,8 @@ class AnalyzerScreen(Screen):
         self._draw_header(ctx)
         total = sum(int(i.bytes or 0) for i in self.items
                     if i.path in self.selected)
-        status = (f" {len(self.items)} items  {len(self.selected)} selected"
-                  f"  {format_size(total)}")
+        status = (f" {len(self.rows)} shown  {len(self.items)} items"
+                  f"  {len(self.selected)} selected  {format_size(total)}")
         ctx.stdscr.addnstr(1, 0, status.ljust(ctx.w), ctx.w - 1,
                            curses.color_pair(C_WHITE))
         if self.input_mode:
@@ -1579,12 +1617,23 @@ class AnalyzerScreen(Screen):
 
         now = int(time.time())
 
-        def render(item, sel):
+        def render(row, sel):
+            item, depth = row
             check = "[x]" if item.path in self.selected else "[ ]"
             tier = effective_tier(item, now=now)
             short = item.path.replace(os.path.expanduser("~"), "~")
+            if depth:
+                marker = " "
+                if item.kind == "dir":
+                    marker = "-" if item.path in self.expanded else "+"
+                label = f"{'  ' * depth}{marker} {os.path.basename(item.path)}"
+            else:
+                marker = " "
+                if item.kind == "dir":
+                    marker = "-" if item.path in self.expanded else "+"
+                label = f"{marker} {short}"
             text = (f"{check} {tier:<11} {format_size(item.bytes):>9}  "
-                    f"{item.category:<10} {short}")
+                    f"{item.category:<10} {label}")
             attr = curses.color_pair(C_HIGHLIGHT if sel else C_WHITE)
             if tier == "safe":
                 attr = curses.color_pair(C_GREEN)
@@ -1592,7 +1641,7 @@ class AnalyzerScreen(Screen):
                 attr = curses.color_pair(C_YELLOW if sel else C_WHITE)
             return text, attr
 
-        self._draw_list(ctx, self.items, start_y, ctx.h - start_y - 2, render)
+        self._draw_list(ctx, self.rows, start_y, ctx.h - start_y - 2, render)
         if self.result is not None:
             ctx.stdscr.addnstr(ctx.h - 3, 0,
                                f" {self.result}".ljust(ctx.w), ctx.w - 1,
@@ -1607,12 +1656,40 @@ class AnalyzerScreen(Screen):
         self._draw_footer(ctx)
 
     def toggle_row(self, idx):
-        if 0 <= idx < len(self.items):
-            path = self.items[idx].path
+        if 0 <= idx < len(self.rows):
+            path = self.rows[idx][0].path
             if path in self.selected:
                 self.selected.discard(path)
             else:
                 self.selected.add(path)
+
+    def _toggle_expand(self, idx):
+        if not (0 <= idx < len(self.rows)):
+            return
+        item = self.rows[idx][0]
+        if item.kind != "dir":
+            return
+        if item.path in self.expanded:
+            self.expanded.discard(item.path)
+        else:
+            self.expanded.add(item.path)
+        self._build_rows()
+        self.sel = min(self.sel, max(0, len(self.rows) - 1))
+
+    def _collapse_row(self, idx):
+        if not (0 <= idx < len(self.rows)):
+            return
+        item = self.rows[idx][0]
+        if item.kind == "dir" and item.path in self.expanded:
+            self.expanded.discard(item.path)
+            self._build_rows()
+            self.sel = min(self.sel, max(0, len(self.rows) - 1))
+            return
+        parent = os.path.dirname(item.path)
+        for i, (row_item, _depth) in enumerate(self.rows):
+            if row_item.path == parent:
+                self.sel = i
+                return
 
     def _start_confirm(self):
         paths = self.selected
@@ -1638,6 +1715,7 @@ class AnalyzerScreen(Screen):
         self._filter_key = None
         self.selected.clear()
         self.pending = []
+        self._build_rows()
 
     def key(self, ctx, k):
         if self.confirming:
@@ -1673,20 +1751,29 @@ class AnalyzerScreen(Screen):
             return None
         if k == ord('q'):
             return "pop"
-        if self.handle_nav(k, len(self.items)):
+        if self.handle_nav(k, len(self.rows)):
+            return None
+        if k in (curses.KEY_RIGHT, ord('l')):
+            self._toggle_expand(self.sel)
+            return None
+        if k in (curses.KEY_LEFT, ord('h')):
+            self._collapse_row(self.sel)
             return None
         if k == ord(' '):
             self.toggle_row(self.sel)
             return None
         if self._is_enter(k):
-            self.toggle_row(self.sel)
+            if 0 <= self.sel < len(self.rows) and self.rows[self.sel][0].kind == "dir":
+                self._toggle_expand(self.sel)
+            else:
+                self.toggle_row(self.sel)
             return None
         if k == ord('a'):
             if self.suggestions:
                 self.result = ("user files must be selected individually; "
                                "use Space or tap each item")
                 return None
-            visible = {i.path for i in self.items}
+            visible = {row_item.path for row_item, _depth in self.rows}
             if visible and visible <= self.selected:
                 self.selected -= visible
             else:
@@ -2047,30 +2134,52 @@ class RestoreScreen(Screen):
 
 class StartScreen(Screen):
     title = "TPM Storage Analyzer"
-    hint = "1. Scan storage   2. Cache   3. User files   4. Quit"
+    hint = "Up/Down: move  Enter: select  Q: quit"
 
     def __init__(self):
         super().__init__()
-        self.choice = None
+        self.sel = 0
+        self.options = [
+            "Scan storage",
+            "Cache",
+            "User files",
+            "Quit",
+        ]
 
     def draw(self, ctx):
-        ctx.stdscr.addnstr(2, 2, self.title, ctx.w - 4, curses.color_pair(C_CYAN) | curses.A_BOLD)
-        ctx.stdscr.addnstr(4, 2, self.hint, ctx.w - 4, curses.color_pair(C_WHITE))
-        ctx.stdscr.addnstr(6, 2, "Press 1-4 or Q to quit", ctx.w - 4, curses.color_pair(C_YELLOW))
+        w = max(1, ctx.w - 4)
+        ctx.stdscr.addnstr(2, 2, self.title[:w], w,
+                           curses.color_pair(C_CYAN) | curses.A_BOLD)
+        for i, opt in enumerate(self.options):
+            y = 4 + i
+            if y >= ctx.h - 2:
+                break
+            txt = f"{i+1}. {opt}"
+            ctx.stdscr.addnstr(y, 2, txt[:w], w,
+                               curses.color_pair(C_HIGHLIGHT if i == self.sel else C_WHITE))
+        ctx.stdscr.addnstr(ctx.h - 2 if ctx.h > 2 else ctx.h - 1, 2,
+                           self.hint[:w], w, curses.color_pair(C_YELLOW))
 
     def key(self, ctx, k):
         if k == ord('q') or k == 27:
             return "quit"
-        if k in (ord('1'), ord('2'), ord('3'), ord('4')):
-            self.choice = chr(k)
-            if self.choice == '1':
-                return "push:storage"
-            elif self.choice == '2':
+        if self._is_up(k):
+            self.sel = (self.sel - 1) % len(self.options)
+            return None
+        if self._is_down(k):
+            self.sel = (self.sel + 1) % len(self.options)
+            return None
+        if self._is_enter(k):
+            chosen = self.options[self.sel]
+            if chosen == "Quit":
+                return "quit"
+            elif chosen == "Scan storage":
+                return "push:overview"
+            elif chosen == "Cache":
                 return "push:analyzer:cache"
-            elif self.choice == '3':
+            elif chosen == "User files":
                 return "push:analyzer:userfiles"
-            return None
-            return None
+        return None
 
 # ── app ──────────────────────────────────────────────────────────────────
 

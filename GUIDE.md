@@ -718,7 +718,7 @@ Auto-resizes to fit terminal window. Usage hints appear on every screen.
 | Package List | `p` | All packages with filtering, sorting, search, delete |
 | Dep Browser | `d` | Browse packages by dependency count, delete |
 | Storage overview | `s` | Scan progress, category/tier totals, drill-down |
-| Storage items | Enter | Filter/search, multi-select, safe cleanup |
+| Storage items | Enter | Collapsible folder hierarchy, filter/search, multi-select, safe cleanup |
 | User files | `u` | Separated user content; nothing selected by default |
 | Duplicates | `D` | Duplicate groups, per-copy quarantine |
 | Quarantine | `R` | List and restore quarantined actions |
@@ -734,7 +734,8 @@ Auto-resizes to fit terminal window. Usage hints appear on every screen.
 | Key | Action |
 |-----|--------|
 | Arrow keys / `j`/`k` | Navigate up/down |
-| Enter | Select / drill-down |
+| Enter | Select / expand folder / drill-down |
+| Left / Right or `h`/`l` | Collapse / expand the selected folder |
 | `d` | Delete (with simulation + confirmation) |
 | `q` / Escape | Back / Quit |
 | `g` / Home | Jump to top |

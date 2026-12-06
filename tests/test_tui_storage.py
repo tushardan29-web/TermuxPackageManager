@@ -66,12 +66,27 @@ class TestTuiHelpers(unittest.TestCase):
     def test_analyzer_toggle_row(self):
         screen = AnalyzerScreen(category="cache")
         screen.items = [_item("/tmp/a"), _item("/tmp/b")]
+        screen._build_rows()
         screen.toggle_row(0)
         self.assertIn("/tmp/a", screen.selected)
         screen.toggle_row(0)
         self.assertNotIn("/tmp/a", screen.selected)
         screen.toggle_row(99)
         self.assertEqual(screen.selected, set())
+
+    def test_analyzer_hierarchy_collapses_subfolders(self):
+        screen = AnalyzerScreen()
+        parent = _item("/tmp/cache", size=500, kind="dir")
+        child = _item("/tmp/cache/file", size=500)
+        screen.items = [parent, child]
+        screen._build_rows()
+        self.assertEqual([r[0].path for r in screen.rows], ["/tmp/cache"])
+        screen._toggle_expand(0)
+        self.assertEqual([r[0].path for r in screen.rows],
+                         ["/tmp/cache", "/tmp/cache/file"])
+        self.assertEqual(screen.rows[1][1], 1)
+        screen._collapse_row(0)
+        self.assertEqual([r[0].path for r in screen.rows], ["/tmp/cache"])
 
     def test_row_count(self):
         class Dummy:
